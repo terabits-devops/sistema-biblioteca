@@ -1,0 +1,10 @@
+.env
+.git
+.github
+.gitlab-ci.yml
+.venv
+__pycache__
+*.pyc
+Ansible
+Docker
+tests

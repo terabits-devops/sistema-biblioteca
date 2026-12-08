@@ -1,0 +1,135 @@
+name: Pipeline CI/CD
+
+on:
+  push:
+    branches:
+      - main
+
+  pull_request:
+    branches:
+      - main
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+
+    steps:
+      - name: Checkout do código
+        uses: actions/checkout@v4
+
+      - name: Configuração do Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Verificar versão do Python
+        run: |
+          python --version
+
+      - name: Build
+        run: |
+          python -m py_compile main.py app.py biblioteca/*.py
+          echo "Build concluído com sucesso!"
+
+  security:
+    name: Segurança (Bandit e pip-audit)
+    runs-on: ubuntu-latest
+    needs: build
+    timeout-minutes: 4
+
+    steps:
+      - name: Checkout do código
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Atualizar pip e instalar dependências
+        run: |
+          pip install --upgrade pip setuptools
+          pip install -r requirements.txt
+
+      - name: Executar Bandit
+        run: |
+          echo "Executando análise estática de segurança com Bandit..."
+          bandit -r . -x ./Ansible
+
+      - name: Executar pip-audit
+        run: |
+          echo "Verificando dependências com pip-audit..."
+          pip-audit
+
+  test:
+    name: Testes Automatizados
+    runs-on: ubuntu-latest
+    needs: security
+    timeout-minutes: 4
+
+    steps:
+      - name: Checkout do código
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Executar testes automatizados
+        run: |
+          python -m unittest discover -s tests -v
+
+      - name: Testes concluídos
+        run: |
+          echo "Todos os testes foram executados com sucesso!"
+
+  # Antes era "Simular Deploy". Agora gera a imagem de verdade e publica no GHCR.
+  docker:
+    name: Imagem Docker e GHCR
+    runs-on: ubuntu-latest
+    needs: test
+    timeout-minutes: 8
+
+    permissions:
+      contents: read
+      packages: write
+
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+
+    steps:
+      - name: Checkout do código
+        uses: actions/checkout@v4
+
+      - name: Build da imagem Docker
+        run: docker build --build-arg APP_VERSION=${{ github.sha }} -t $IMAGE:${{ github.sha }} .
+
+      - name: Smoke test (sobe o container e chama /health)
+        run: |
+          docker run -d --name smoke -p 8000:8000 $IMAGE:${{ github.sha }}
+          for i in $(seq 1 15); do
+            if curl -fs http://localhost:8000/health; then exit 0; fi
+            sleep 2
+          done
+          echo "Healthcheck falhou"; docker logs smoke; exit 1
+
+      # Daqui pra baixo só roda em push na main (PR só testa)
+      - name: Login no GHCR
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publicar imagem no GHCR
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: docker push $IMAGE:${{ github.sha }}
